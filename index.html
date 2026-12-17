@@ -73,6 +73,19 @@
     position:absolute;inset:12%;border:1.5px dashed rgba(244,114,182,.65);
     border-radius:12px;pointer-events:none;
   }
+  /* 取景器内的答案浮层：自动翻题拍完后直接把答案盖在屏幕上 */
+  .cam-answer{
+    display:none;position:absolute;left:8px;right:8px;bottom:8px;z-index:2;
+    background:rgba(11,13,16,.93);border:1px solid rgba(244,114,182,.6);
+    border-radius:12px;padding:10px 12px;max-height:76%;overflow:auto;
+    -webkit-overflow-scrolling:touch;cursor:pointer;
+  }
+  .cam-answer.on{display:block}
+  .cam-answer .ca-label{font-size:11px;color:var(--accent);letter-spacing:.08em;margin-bottom:3px;font-weight:650}
+  .cam-answer .ca-text{font-size:19px;line-height:1.5;white-space:pre-wrap;word-break:break-word;color:var(--fg);font-weight:600}
+  .cam-answer .ca-text.expanded{font-size:14.5px;font-weight:400}
+  .cam-answer .ca-more{font-size:11px;color:var(--dim);margin-top:6px;text-align:right}
+  .flip-on{background:rgba(74,222,128,.14);border-color:rgba(74,222,128,.55);color:var(--ok)}
   .thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
   .thumb{position:relative;width:72px;height:72px;border-radius:10px;overflow:hidden;border:1px solid var(--line);background:#000}
   .thumb img{width:100%;height:100%;object-fit:cover;display:block}
@@ -146,6 +159,11 @@
       <div class="cam-frame">
         <video id="camVideo" autoplay playsinline muted aria-label="后置摄像头取景画面"></video>
         <div class="cam-guide" aria-hidden="true"></div>
+        <div class="cam-answer" id="camAnswer" role="region" aria-label="当前答案">
+          <div class="ca-label" id="camAnswerLabel">答案</div>
+          <div class="ca-text" id="camAnswerText"></div>
+          <div class="ca-more" id="camAnswerMore">点一下展开 / 收起全文</div>
+        </div>
       </div>
       <div class="row">
         <button type="button" class="mega primary" id="btnSnapSolve">一键拍照并自动解题</button>
@@ -154,6 +172,10 @@
         <button type="button" id="btnSnapAdd">仅拍一张（多图拼题）</button>
         <button type="button" id="btnCamClose">关闭相机</button>
       </div>
+      <div class="row" style="margin-top:8px">
+        <button type="button" id="btnFlipAuto" aria-pressed="false">自动翻题：关</button>
+      </div>
+      <div class="hint" id="flipHint">自动翻题关闭中。开启后：每翻一题，画面稳定约 1 秒自动拍照并显示答案。</div>
       <div class="hint">直拍模式全程留在当前网页，拍完自动替换上一题并开始解题，适合引导式访问连续使用。</div>
     </div>
 
@@ -252,6 +274,18 @@
       <span>选图 / 拍照后自动开始解题（引导式访问推荐）</span>
     </label>
 
+    <label class="check" for="autoFlip">
+      <input type="checkbox" id="autoFlip">
+      <span>相机内自动检测翻题并拍照（每翻一题自动出答案）</span>
+    </label>
+
+    <label for="flipSens">翻题检测灵敏度</label>
+    <select id="flipSens">
+      <option value="low">低（翻页动作明显、光线稳定）</option>
+      <option value="medium">中（推荐）</option>
+      <option value="high">高（翻页轻、画面变化小）</option>
+    </select>
+
     <label class="check" for="autoSpeak">
       <input type="checkbox" id="autoSpeak">
       <span>出结果后自动读答案</span>
@@ -314,6 +348,27 @@
   var wakeLock = null;
   var lastSnapAt = 0;
   var solvedCurrent = false;
+  var solveSeq = 0;
+
+  // 翻题检测灵敏度：high/low 是「相邻两帧灰度差」阈值（0-255，已去均值），change 是「新页面与上一题基线的差」阈值
+  var FLIP_SENS = {
+    low:    { high: 10,  low: 2.2, change: 4.2, settle: 6, interval: 150 },
+    medium: { high: 6.5, low: 1.6, change: 2.8, settle: 6, interval: 130 },
+    high:   { high: 4.2, low: 1.2, change: 1.9, settle: 5, interval: 120 }
+  };
+
+  var flip = {
+    timer: 0,
+    canvas: null,
+    prev: null,          // 上一帧采样
+    baseline: null,      // 上一题（已拍/已解）的稳定画面采样
+    state: 'off',        // off | warmup | idle | moving | settling | busy | pending
+    stable: 0,
+    warmupUntil: 0,
+    lastCaptureAt: 0,
+    pendingShot: null,
+    lastRenderAt: 0
+  };
 
   var $ = function (id) { return document.getElementById(id); };
 
@@ -330,7 +385,9 @@
       autoSpeak: true,
       speakEngine: 'voiceover',
       speakScope: 'conclusion',
-      autoSolve: true
+      autoSolve: true,
+      autoFlip: true,
+      flipSens: 'medium'
     };
     try {
       var raw = localStorage.getItem(CFG_KEY);
@@ -341,6 +398,7 @@
     } catch (e) { /* 忽略损坏的数据 */ }
     if (base.speakEngine !== 'voiceover' && base.speakEngine !== 'tts') base.speakEngine = 'voiceover';
     if (base.speakScope !== 'conclusion' && base.speakScope !== 'full') base.speakScope = 'conclusion';
+    if (base.flipSens !== 'low' && base.flipSens !== 'medium' && base.flipSens !== 'high') base.flipSens = 'medium';
     return base;
   }
 
@@ -410,7 +468,9 @@
       dot.className = 'mode-dot off';
       sum.textContent = '自动读答案：已关闭';
     }
-    sub.textContent = cfg.autoSolve ? '拍照/选图自动解题' : '需手动点开始解题';
+    var subText = cfg.autoSolve ? '拍照/选图自动解题' : '需手动点开始解题';
+    if (cfg.autoFlip) subText += ' · 翻题自动拍';
+    sub.textContent = subText;
     if (!speaking) {
       $('btnSpeak').textContent = cfg.speakEngine === 'voiceover' ? '重播答案' : '朗读';
     }
@@ -505,6 +565,24 @@
       box.textContent = '';
       box.classList.remove('on');
     }
+    if (camStream) renderCamAnswer(answer, '答案');
+  }
+
+  // 取景器内的答案浮层：始终盖在相机画面上，引导式访问时不用滚动就能看到
+  function renderCamAnswer(answer, label) {
+    var box = $('camAnswer');
+    if (!box) return;
+    var raw = String(answer || '').trim();
+    if (!raw && !label) { box.classList.remove('on'); return; }
+    box.classList.add('on');
+    $('camAnswerLabel').textContent = label || '答案';
+    var conclusion = extractConclusion(raw);
+    var shown = conclusion || raw;
+    if (shown.length > 420) shown = shown.slice(0, 420) + '…';
+    $('camAnswerText').textContent = shown || '…';
+    $('camAnswerText').classList.remove('expanded');
+    $('camAnswerMore').style.display = (raw.length > 80 || conclusion) ? 'block' : 'none';
+    box.dataset.full = '0';
   }
 
   /* ---------------- 图片处理与网页内直拍 ---------------- */
@@ -627,6 +705,10 @@
       $('emptyShot').style.display = 'none';
       acquireWakeLock();
       announce('连拍相机已开启，对准题目点「一键拍照并自动解题」。');
+      if (cfg.autoFlip) {
+        startFlipWatch();
+        announce('连拍相机已开启，自动翻题已就绪。翻到下一题并停稳约一秒，就会自动拍照并把答案显示到屏幕上。');
+      }
       setTimeout(function () { try { $('btnSnapSolve').focus(); } catch (e) {} }, 80);
     } catch (e) {
       closeCamera(true);
@@ -637,6 +719,7 @@
   }
 
   function closeCamera(silent) {
+    stopFlipWatch(true);
     if (camStream) {
       camStream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
       camStream = null;
@@ -645,9 +728,29 @@
     if (video) video.srcObject = null;
     $('camBox').classList.remove('on');
     $('btnCamOpen').style.display = '';
+    $('camAnswer').classList.remove('on');
     renderThumbs();
+    setFlipUI('off');
     if (!running) releaseWakeLock();
     if (!silent) announce('已关闭相机');
+  }
+
+  function grabPacked() {
+    var video = $('camVideo');
+    if (!camStream || !video || !video.videoWidth || !video.videoHeight) return null;
+    return canvasToPacked(video, video.videoWidth, video.videoHeight);
+  }
+
+  // 用一张已拍好的图直接开解（手动一键拍照、自动翻题共用）
+  function solveWithShot(packed) {
+    if (!packed) return false;
+    if (cfg.speakEngine === 'tts') unlockSpeech();
+    if (running && controller) { try { controller.abort(); } catch (e) {} }
+    imgs = [packed];
+    solvedCurrent = false;
+    renderThumbs();
+    solve();
+    return true;
   }
 
   function captureFromCamera(autoRun) {
@@ -655,8 +758,8 @@
     if (now - lastSnapAt < 450) return;
     lastSnapAt = now;
 
-    var video = $('camVideo');
-    if (!camStream || !video || !video.videoWidth || !video.videoHeight) {
+    var packed = grabPacked();
+    if (!packed) {
       toast('相机还在对焦，请稍等一秒再拍');
       announce('相机还没准备好，请稍等一秒再拍');
       return;
@@ -664,13 +767,9 @@
 
     if (cfg.speakEngine === 'tts') unlockSpeech();
 
-    var packed = canvasToPacked(video, video.videoWidth, video.videoHeight);
     if (autoRun) {
       // 单题一键闭环：自动替换上一题图片，直接开跑
-      if (running && controller) { try { controller.abort(); } catch (e) {} }
-      imgs = [packed];
-      renderThumbs();
-      solve();
+      solveWithShot(packed);
     } else {
       if (solvedCurrent) {
         imgs = [];
@@ -681,6 +780,225 @@
       renderThumbs();
       toast('已拍第 ' + imgs.length + ' 张');
       announce('已拍第 ' + imgs.length + ' 张，拍完请点开始解题');
+    }
+  }
+
+  /* ---------------- 翻题自动拍照（引导式访问核心） ---------------- */
+
+  function flipNow() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }
+
+  // 把当前帧缩到 32x32 灰度并去均值：整体亮度变化（自动曝光）不会误判成翻页
+  function flipSample() {
+    var video = $('camVideo');
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+    if (!flip.canvas) flip.canvas = document.createElement('canvas');
+    var c = flip.canvas;
+    var W = 32, H = 32;
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    var data;
+    try {
+      ctx.drawImage(video, 0, 0, W, H);
+      data = ctx.getImageData(0, 0, W, H).data;
+    } catch (e) { return null; }
+    var n = W * H;
+    var out = new Float32Array(n);
+    var sum = 0;
+    for (var i = 0, j = 0; i < n; i++, j += 4) {
+      var g = data[j] * 0.299 + data[j + 1] * 0.587 + data[j + 2] * 0.114;
+      out[i] = g; sum += g;
+    }
+    var mean = sum / n;
+    for (var k = 0; k < n; k++) out[k] -= mean;
+    return out;
+  }
+
+  function flipDiff(a, b) {
+    if (!a || !b || a.length !== b.length) return 0;
+    var s = 0;
+    for (var i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]);
+    return s / a.length;
+  }
+
+  function setFlipUI(state, text) {
+    var hint = $('flipHint');
+    var btn = $('btnFlipAuto');
+    if (btn) {
+      btn.textContent = '自动翻题：' + (cfg.autoFlip ? '开' : '关');
+      btn.setAttribute('aria-pressed', cfg.autoFlip ? 'true' : 'false');
+      btn.classList.toggle('flip-on', !!cfg.autoFlip);
+    }
+    if (!hint) return;
+    if (!cfg.autoFlip) {
+      hint.textContent = '自动翻题关闭中。开启后：每翻一题，画面稳定约 1 秒自动拍照并显示答案。';
+      return;
+    }
+    if (!camStream) {
+      hint.textContent = '自动翻题已开启，点「开启连拍相机」后生效。';
+      return;
+    }
+    if (state === 'moving') hint.textContent = '检测到翻页，等待画面稳定…';
+    else if (state === 'settling') hint.textContent = '画面快稳定了…';
+    else if (state === 'pending') hint.textContent = '上一题还在解题，已拍下这一题，稍后自动开始。';
+    else if (state === 'busy') hint.textContent = '正在解题，答案即将显示在取景器上…';
+    else if (text) hint.textContent = text;
+    else hint.textContent = '等待翻题：翻到下一题并停稳约 1 秒，会自动拍照并显示答案。';
+  }
+
+  function stopFlipWatch(silent) {
+    if (flip.timer) { clearInterval(flip.timer); flip.timer = 0; }
+    flip.prev = null;
+    flip.baseline = null;
+    flip.stable = 0;
+    flip.pendingShot = null;
+    flip.state = 'off';
+    if (!silent) setFlipUI('off');
+  }
+
+  // 开启/重置检测：先把当前画面记作基线，之后只有“出现翻页动作且新画面不同”才拍
+  function startFlipWatch() {
+    stopFlipWatch(true);
+    if (!cfg.autoFlip || !camStream) { setFlipUI('off'); return; }
+    flip.prev = null;
+    flip.baseline = null;
+    flip.stable = 0;
+    flip.pendingShot = null;
+    flip.state = 'warmup';
+    flip.warmupUntil = flipNow() + 900;
+    flip.lastCaptureAt = 0;
+    var interval = (FLIP_SENS[cfg.flipSens] || FLIP_SENS.medium).interval;
+    flip.timer = setInterval(flipTick, interval);
+    setFlipUI('idle');
+  }
+
+  function flipTick() {
+    if (!flip.timer || !camStream) return;
+    if (document.visibilityState !== 'visible') return;
+    if (document.body.classList.contains('locked')) return;   // 设置面板打开时不检测
+
+    var now = flipNow();
+    var S = FLIP_SENS[cfg.flipSens] || FLIP_SENS.medium;
+    var sample = flipSample();
+    if (!sample) return;
+    var diff = flip.prev ? flipDiff(sample, flip.prev) : 0;
+    flip.prev = sample;
+
+    if (flip.state === 'warmup') {
+      if (now < flip.warmupUntil) return;
+      flip.baseline = sample;
+      flip.stable = 0;
+      flip.state = 'idle';
+      setFlipUI('idle');
+      return;
+    }
+
+    if (flip.state === 'idle') {
+      if (diff > S.high) {
+        flip.state = 'moving';
+        flip.stable = 0;
+        setFlipUI('moving');
+      }
+      return;
+    }
+
+    if (flip.state !== 'moving' && flip.state !== 'settling') return;
+
+    if (diff > S.high) {
+      flip.stable = 0;
+      flip.state = 'moving';
+      setFlipUI('moving');
+      return;
+    }
+    if (diff < S.low) {
+      flip.stable++;
+      if (flip.state === 'moving' && flip.stable >= 2) {
+        flip.state = 'settling';
+        setFlipUI('settling');
+      }
+    } else {
+      flip.stable = 0;
+    }
+    if (flip.stable < S.settle) return;
+
+    // 画面已稳定：和上一题基线比较，确实换了题才拍
+    var changed = flipDiff(sample, flip.baseline) > S.change;
+    flip.baseline = sample;
+    flip.prev = sample;
+    flip.stable = 0;
+    flip.state = 'idle';
+
+    if (!changed) { setFlipUI('idle'); return; }
+    if (now - flip.lastCaptureAt < 1200) { setFlipUI('idle'); return; }
+    flip.lastCaptureAt = now;
+
+    if (running) {
+      // 上一题还在解题：先拍下这一题存着，上一题一结束就接着解
+      var queued = grabPacked();
+      if (queued) { flip.pendingShot = queued; setFlipUI('pending'); }
+      else setFlipUI('idle');
+      return;
+    }
+
+    var shot = grabPacked();
+    if (!shot) { setFlipUI('idle'); return; }
+    // 保持 idle：解题期间如果又翻到下一题，仍能检测并排队
+    flip.state = 'idle';
+    setFlipUI('busy');
+    toast('检测到翻题，已自动拍照');
+    announce('检测到翻题，已自动拍照，正在解题');
+
+    if (cfg.apiKey && cfg.model) {
+      solveWithShot(shot);
+    } else {
+      imgs = [shot];
+      solvedCurrent = false;
+      renderThumbs();
+      renderCamAnswer('', '还没配置 API Key / 模型');
+      setStatus('等待配置', 'err');
+      $('output').style.display = 'block';
+      toast('已自动拍照，点右上角 ⚙︎ 填 API Key');
+      announce('已自动拍照。请点右上角设置，填写 API Key 和模型名');
+      setFlipUI('idle');
+    }
+  }
+
+  // 每题解完（成功/失败/被替换）后调用：优先解排队的那一题，否则重新取基线
+  function flipAfterSolve() {
+    if (!flip.timer) return;
+    if (flip.pendingShot && camStream && !running && cfg.apiKey && cfg.model) {
+      var shot = flip.pendingShot;
+      flip.pendingShot = null;
+      flip.lastCaptureAt = flipNow();
+      setFlipUI('busy');
+      toast('继续解下一题');
+      announce('已接着解下一题');
+      solveWithShot(shot);
+      return;
+    }
+    startFlipWatch();
+  }
+
+  function flipToggle() {
+    cfg.autoFlip = !cfg.autoFlip;
+    saveCfg();
+    renderModeBar();
+    if (cfg.autoFlip) {
+      if (camStream) {
+        startFlipWatch();
+        toast('自动翻题已开启');
+        announce('自动翻题已开启。翻到下一题并停稳，就会自动拍照并显示答案。');
+      } else {
+        setFlipUI('off');
+        toast('自动翻题已开启，点「开启连拍相机」后生效');
+        announce('自动翻题已开启。请点开启连拍相机。');
+      }
+    } else {
+      stopFlipWatch();
+      toast('自动翻题已关闭');
+      announce('自动翻题已关闭');
     }
   }
 
@@ -793,6 +1111,7 @@
     if (!cfg.model) { openSheet(); toast('先填模型名'); announce('请先在设置中填写模型名'); return; }
     if (!withImages && !extra) { toast('先拍一张题目，或粘贴题目文字'); announce('请先拍照或输入题目文字'); $('extra').focus(); return; }
 
+    var mySeq = ++solveSeq;
     stopSpeaking();
     running = true;
     controller = new AbortController();
@@ -812,6 +1131,7 @@
     $('answer').textContent = '';
     $('elapsed').textContent = '';
     setStatus('正在生成…');
+    if (camStream) renderCamAnswer('', '正在解题…');
 
     if (!(cfg.autoSpeak && cfg.speakEngine === 'tts')) {
       announce('正在解题，请稍候');
@@ -833,6 +1153,14 @@
     function appendAnswer(t) {
       answer += t;
       $('answer').textContent = answer;
+      if (camStream) {
+        var nowMs = Date.now();
+        var hasHit = !!extractConclusion(answer);
+        if (hasHit || nowMs - flip.lastRenderAt > 220) {
+          flip.lastRenderAt = nowMs;
+          renderCamAnswer(answer, hasHit ? '答案' : '正在解题…');
+        }
+      }
     }
     function appendThink(t) {
       think += t;
@@ -912,7 +1240,9 @@
         announce('解析完成，共 ' + answer.length + ' 字。可以向下浏览答案，或点重播答案。');
       }
     } catch (e) {
-      if (e && e.name === 'AbortError') {
+      if (mySeq !== solveSeq) {
+        // 已被新一题取代，旧请求的收尾不动界面
+      } else if (e && e.name === 'AbortError') {
         setStatus('已停止', 'err');
         announce('已停止');
       } else {
@@ -922,18 +1252,22 @@
         }
         setStatus('出错了', 'err');
         $('answer').textContent = msg;
+        if (camStream) renderCamAnswer(msg, '出错了');
         $('resultActions').style.display = 'none';
         $('errorActions').style.display = 'flex';
         announce('出错了：' + msg);
       }
     } finally {
       clearInterval(timer);
-      running = false;
-      controller = null;
-      $('btnSend').disabled = false;
-      $('btnStop').style.display = 'none';
-      $('output').setAttribute('aria-busy', 'false');
-      if (!camStream) releaseWakeLock();
+      if (mySeq === solveSeq) {
+        running = false;
+        controller = null;
+        $('btnSend').disabled = false;
+        $('btnStop').style.display = 'none';
+        $('output').setAttribute('aria-busy', 'false');
+        if (!camStream) releaseWakeLock();
+        flipAfterSolve();
+      }
     }
   }
 
@@ -1207,6 +1541,8 @@
     $('apiKey').value = cfg.apiKey;
     $('prompt').value = cfg.prompt;
     $('autoSolve').checked = !!cfg.autoSolve;
+    $('autoFlip').checked = !!cfg.autoFlip;
+    $('flipSens').value = cfg.flipSens;
     $('autoSpeak').checked = !!cfg.autoSpeak;
     $('speakEngine').value = cfg.speakEngine;
     $('speakScope').value = cfg.speakScope;
@@ -1253,6 +1589,8 @@
     cfg.apiKey = $('apiKey').value.trim();
     cfg.prompt = $('prompt').value.trim() || DEFAULT_PROMPT;
     cfg.autoSolve = $('autoSolve').checked;
+    cfg.autoFlip = $('autoFlip').checked;
+    cfg.flipSens = FLIP_SENS[$('flipSens').value] ? $('flipSens').value : 'medium';
     cfg.autoSpeak = $('autoSpeak').checked;
     cfg.speakEngine = $('speakEngine').value === 'tts' ? 'tts' : 'voiceover';
     cfg.speakScope = $('speakScope').value === 'full' ? 'full' : 'conclusion';
@@ -1260,6 +1598,11 @@
     saveCfg();
     renderCfgHint();
     renderModeBar();
+    if (camStream) {
+      if (cfg.autoFlip) startFlipWatch(); else stopFlipWatch();
+    } else {
+      setFlipUI('off');
+    }
     closeSheet();
     toast('已保存');
     announce('设置已保存');
@@ -1319,6 +1662,7 @@
   renderCfgHint();
   renderModeBar();
   renderHistory();
+  setFlipUI('off');
   readLaunchQuery();
 
   $('preset').addEventListener('change', function () {
@@ -1338,6 +1682,25 @@
   $('btnCamClose').onclick = function () { closeCamera(false); };
   $('btnSnapSolve').onclick = function () { captureFromCamera(true); };
   $('btnSnapAdd').onclick = function () { captureFromCamera(false); };
+  $('btnFlipAuto').onclick = flipToggle;
+
+  // 点取景器里的答案浮层：在「结论」与「全文」之间切换
+  $('camAnswer').onclick = function () {
+    var full = $('answer').textContent || '';
+    if (!full.trim()) return;
+    var conclusion = extractConclusion(full);
+    var textEl = $('camAnswerText');
+    if (this.dataset.full === '1') {
+      this.dataset.full = '0';
+      textEl.classList.remove('expanded');
+      var brief = conclusion || full;
+      textEl.textContent = brief.length > 420 ? brief.slice(0, 420) + '…' : brief;
+    } else {
+      this.dataset.full = '1';
+      textEl.classList.add('expanded');
+      textEl.textContent = full;
+    }
+  };
 
   $('btnPick').onclick = function () {
     if (cfg.speakEngine === 'tts') unlockSpeech();
@@ -1398,6 +1761,8 @@
     $('think').textContent = '';
     $('resultActions').style.display = 'flex';
     $('errorActions').style.display = 'none';
+    $('camAnswer').classList.remove('on');
+    if (flip.timer) startFlipWatch();
     announce('已清空，可以拍下一题');
     if (camStream) {
       try { $('btnSnapSolve').focus(); } catch (e) {}
