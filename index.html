@@ -73,6 +73,7 @@
     position:absolute;inset:12%;border:1.5px dashed rgba(244,114,182,.65);
     border-radius:12px;pointer-events:none;
   }
+  .cam-guide.screen{inset:6%;border-style:solid;border-color:rgba(74,222,128,.6)}
   /* 取景器内的答案浮层：自动翻题拍完后直接把答案盖在屏幕上 */
   .cam-answer{
     display:none;position:absolute;left:8px;right:8px;bottom:8px;z-index:2;
@@ -176,7 +177,11 @@
         <button type="button" id="btnFlipAuto" aria-pressed="false">自动翻题：关</button>
       </div>
       <div class="hint" id="flipHint">自动翻题关闭中。开启后：每翻一题，画面稳定约 1 秒自动拍照并显示答案。</div>
-      <div class="hint">直拍模式全程留在当前网页，拍完自动替换上一题并开始解题，适合引导式访问连续使用。</div>
+      <div class="hint" id="shotModeHint">拍摄对象：电子屏幕 · 自动裁切到屏幕亮区并抑制屏幕闪烁。</div>
+      <div class="row" style="margin-top:8px;display:none" id="screenCapRow">
+        <button type="button" id="btnScreenCap">直接捕获本机屏幕</button>
+      </div>
+      <div class="hint">拍屏幕：让题目屏幕占满取景框，避开灯光反光；拍书页：整幅取景、四角摆正。拍完自动替换上一题。</div>
     </div>
 
     <div class="thumbs" id="thumbs"></div>
@@ -279,6 +284,12 @@
       <span>相机内自动检测翻题并拍照（每翻一题自动出答案）</span>
     </label>
 
+    <label for="shotMode">拍摄对象</label>
+    <select id="shotMode">
+      <option value="screen">电子屏幕（拍另一台手机 / 平板，自动裁切亮屏区、防闪屏误判）</option>
+      <option value="paper">纸质书页 / 实物（整幅拍照）</option>
+    </select>
+
     <label for="flipSens">翻题检测灵敏度</label>
     <select id="flipSens">
       <option value="low">低（翻页动作明显、光线稳定）</option>
@@ -357,9 +368,22 @@
     high:   { high: 4.2, low: 1.2, change: 1.9, settle: 5, interval: 120 }
   };
 
+  // 电子屏幕：没有纸张翻页的拖影，换题是瞬时的；屏幕反光/刷新噪声要求更低的稳定阈值和更短的稳定帧数
+  var SCREEN_SENS = {
+    low:    { high: 6.0, low: 2.0, change: 3.0, settle: 4, interval: 130 },
+    medium: { high: 4.0, low: 1.5, change: 2.0, settle: 4, interval: 120 },
+    high:   { high: 2.8, low: 1.1, change: 1.4, settle: 4, interval: 110 }
+  };
+
+  function flipTuning() {
+    var table = cfg.shotMode === 'screen' ? SCREEN_SENS : FLIP_SENS;
+    return table[cfg.flipSens] || table.medium;
+  }
+
   var flip = {
     timer: 0,
     canvas: null,
+    cropCanvas: null,    // 找亮屏区域用的小画布
     prev: null,          // 上一帧采样
     baseline: null,      // 上一题（已拍/已解）的稳定画面采样
     state: 'off',        // off | warmup | idle | moving | settling | busy | pending
@@ -369,6 +393,8 @@
     pendingShot: null,
     lastRenderAt: 0
   };
+
+  var screenCaptureStream = null;   // 仅当浏览器提供 getDisplayMedia 时用于直接捕获本机屏幕
 
   var $ = function (id) { return document.getElementById(id); };
 
@@ -387,6 +413,7 @@
       speakScope: 'conclusion',
       autoSolve: true,
       autoFlip: true,
+      shotMode: 'screen',
       flipSens: 'medium'
     };
     try {
@@ -399,6 +426,7 @@
     if (base.speakEngine !== 'voiceover' && base.speakEngine !== 'tts') base.speakEngine = 'voiceover';
     if (base.speakScope !== 'conclusion' && base.speakScope !== 'full') base.speakScope = 'conclusion';
     if (base.flipSens !== 'low' && base.flipSens !== 'medium' && base.flipSens !== 'high') base.flipSens = 'medium';
+    if (base.shotMode !== 'screen' && base.shotMode !== 'paper') base.shotMode = 'screen';
     return base;
   }
 
@@ -469,7 +497,7 @@
       sum.textContent = '自动读答案：已关闭';
     }
     var subText = cfg.autoSolve ? '拍照/选图自动解题' : '需手动点开始解题';
-    if (cfg.autoFlip) subText += ' · 翻题自动拍';
+    if (cfg.autoFlip) subText += cfg.shotMode === 'screen' ? ' · 屏幕翻题自动拍' : ' · 翻题自动拍';
     sub.textContent = subText;
     if (!speaking) {
       $('btnSpeak').textContent = cfg.speakEngine === 'voiceover' ? '重播答案' : '朗读';
@@ -625,6 +653,102 @@
     };
   }
 
+  // 把指定的矩形区域（亮屏区域）裁出来再压缩，拍屏幕时去掉四周黑边/背景，OCR 更准
+  function canvasToPackedCrop(src, sw, sh, box) {
+    var bx = Math.max(0, Math.round(box.x));
+    var by = Math.max(0, Math.round(box.y));
+    var bw = Math.min(sw - bx, Math.round(box.w));
+    var bh = Math.min(sh - by, Math.round(box.h));
+    if (bw <= 0 || bh <= 0) return canvasToPacked(src, sw, sh);
+    var scale = Math.min(1, MAX_SIDE / Math.max(bw, bh));
+    var cw = Math.max(1, Math.round(bw * scale));
+    var ch = Math.max(1, Math.round(bh * scale));
+
+    var canvas = document.createElement('canvas');
+    canvas.width = cw; canvas.height = ch;
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(src, bx, by, bw, bh, 0, 0, cw, ch);
+
+    var dataUrl = canvas.toDataURL('image/jpeg', QUALITY);
+    return {
+      dataUrl: dataUrl,
+      b64: dataUrl.split(',')[1] || '',
+      mime: 'image/jpeg'
+    };
+  }
+
+  // 电子屏幕模式：在画面里找一个“亮着的屏幕”矩形（96×72 灰度投影 + 聚类），找不到就整幅拍照
+  function detectScreenBox(video) {
+    var vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return null;
+    if (!flip.cropCanvas) flip.cropCanvas = document.createElement('canvas');
+    var c = flip.cropCanvas;
+    var W = 96, H = 72;
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    var d;
+    try {
+      ctx.drawImage(video, 0, 0, W, H);
+      d = ctx.getImageData(0, 0, W, H).data;
+    } catch (e) { return null; }
+
+    var n = W * H;
+    var lum = new Float32Array(n);
+    var sum = 0, max = 0, min = 255;
+    for (var i = 0, j = 0; i < n; i++, j += 4) {
+      var g = d[j] * 0.299 + d[j + 1] * 0.587 + d[j + 2] * 0.114;
+      lum[i] = g; sum += g;
+      if (g > max) max = g;
+      if (g < min) min = g;
+    }
+    if (max - min < 28) return null;   // 画面几乎纯色，不裁
+    var mean = sum / n;
+    var thr = Math.max(mean + (max - mean) * 0.35, 60);
+
+    var rowCnt = new Float32Array(H), colCnt = new Float32Array(W);
+    for (var y = 0; y < H; y++) {
+      for (var x = 0; x < W; x++) {
+        if (lum[y * W + x] >= thr) { rowCnt[y]++; colCnt[x]++; }
+      }
+    }
+
+    // 把达到亮像素比例的连续行/列聚成主区域，允许中间夹着暗色标题栏等小间隔
+    function clusterExtent(arr, need, maxGap) {
+      var idx = [];
+      for (var k = 0; k < arr.length; k++) if (arr[k] >= need) idx.push(k);
+      if (!idx.length) return null;
+      var bestS = idx[0], bestE = idx[0], s = idx[0], prev = idx[0];
+      for (var t = 1; t < idx.length; t++) {
+        if (idx[t] - prev <= maxGap) {
+          prev = idx[t];
+        } else {
+          if (prev - s > bestE - bestS) { bestS = s; bestE = prev; }
+          s = idx[t]; prev = idx[t];
+        }
+      }
+      if (prev - s > bestE - bestS) { bestS = s; bestE = prev; }
+      return [bestS, bestE];
+    }
+
+    var rows = clusterExtent(rowCnt, W * 0.10, 6);
+    var cols = clusterExtent(colCnt, H * 0.10, 6);
+    if (!rows || !cols) return null;
+    var bw = (cols[1] - cols[0] + 1) / W;
+    var bh = (rows[1] - rows[0] + 1) / H;
+    if (bw < 0.18 || bh < 0.18) return null;
+    if (bw > 0.96 && bh > 0.96) return null;   // 屏幕已铺满取景框，无需裁切
+
+    var padX = W * 0.02, padY = H * 0.02;
+    var x0 = (Math.max(0, cols[0] - padX) / W) * vw;
+    var y0 = (Math.max(0, rows[0] - padY) / H) * vh;
+    var x1 = (Math.min(W, cols[1] + 1 + padX) / W) * vw;
+    var y1 = (Math.min(H, rows[1] + 1 + padY) / H) * vh;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
   async function compress(file) {
     var src = await decodeImage(file);
     var packed = canvasToPacked(src, src.width, src.height);
@@ -682,6 +806,7 @@
 
   async function openCamera() {
     if (camStream) return;
+    screenCaptureStream = null;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       var noCam = '当前环境无法开启网页相机，请用 HTTPS 打开，或直接点「拍照 / 选图」。';
       toast(noCam);
@@ -703,6 +828,7 @@
       $('camBox').classList.add('on');
       $('btnCamOpen').style.display = 'none';
       $('emptyShot').style.display = 'none';
+      renderShotModeHint();
       acquireWakeLock();
       announce('连拍相机已开启，对准题目点「一键拍照并自动解题」。');
       if (cfg.autoFlip) {
@@ -729,6 +855,7 @@
     $('camBox').classList.remove('on');
     $('btnCamOpen').style.display = '';
     $('camAnswer').classList.remove('on');
+    screenCaptureStream = null;
     renderThumbs();
     setFlipUI('off');
     if (!running) releaseWakeLock();
@@ -738,6 +865,11 @@
   function grabPacked() {
     var video = $('camVideo');
     if (!camStream || !video || !video.videoWidth || !video.videoHeight) return null;
+    // 拍屏幕（且不是本机屏幕直接捕获）时，先自动裁到亮屏区域
+    if (cfg.shotMode === 'screen' && !screenCaptureStream) {
+      var box = detectScreenBox(video);
+      if (box) return canvasToPackedCrop(video, video.videoWidth, video.videoHeight, box);
+    }
     return canvasToPacked(video, video.videoWidth, video.videoHeight);
   }
 
@@ -832,8 +964,9 @@
       btn.classList.toggle('flip-on', !!cfg.autoFlip);
     }
     if (!hint) return;
+    var settleWord = cfg.shotMode === 'screen' ? '约半秒' : '约 1 秒';
     if (!cfg.autoFlip) {
-      hint.textContent = '自动翻题关闭中。开启后：每翻一题，画面稳定约 1 秒自动拍照并显示答案。';
+      hint.textContent = '自动翻题关闭中。开启后：每翻一题，画面稳定' + settleWord + '自动拍照并显示答案。';
       return;
     }
     if (!camStream) {
@@ -845,7 +978,52 @@
     else if (state === 'pending') hint.textContent = '上一题还在解题，已拍下这一题，稍后自动开始。';
     else if (state === 'busy') hint.textContent = '正在解题，答案即将显示在取景器上…';
     else if (text) hint.textContent = text;
-    else hint.textContent = '等待翻题：翻到下一题并停稳约 1 秒，会自动拍照并显示答案。';
+    else hint.textContent = '等待翻题：翻到下一题并停稳' + settleWord + '，会自动拍照并显示答案。';
+  }
+
+  function renderShotModeHint() {
+    var guide = document.querySelector('.cam-guide');
+    if (guide) guide.classList.toggle('screen', cfg.shotMode === 'screen');
+    var hint = $('shotModeHint');
+    if (!hint) return;
+    hint.textContent = cfg.shotMode === 'screen'
+      ? '拍摄对象：电子屏幕 · 自动裁切到屏幕亮区，按屏幕换题优化稳定判定。'
+      : '拍摄对象：纸质书页 / 实物 · 整幅拍照。';
+  }
+
+  // 可选的单机方案：浏览器提供 getDisplayMedia 时，直接捕获本机屏幕走同一套翻题检测
+  async function openScreenCapture() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      toast('当前浏览器没有屏幕捕获接口，请用摄像头对准另一台手机的屏幕');
+      announce('当前浏览器没有屏幕捕获接口，请用摄像头对准另一台手机的屏幕');
+      return;
+    }
+    closeCamera(true);
+    try {
+      var stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      screenCaptureStream = stream;
+      camStream = stream;
+      var video = $('camVideo');
+      video.srcObject = stream;
+      try { await video.play(); } catch (e) {}
+      $('camBox').classList.add('on');
+      $('btnCamOpen').style.display = 'none';
+      $('emptyShot').style.display = 'none';
+      acquireWakeLock();
+      var track = stream.getVideoTracks && stream.getVideoTracks()[0];
+      if (track && track.addEventListener) {
+        track.addEventListener('ended', function () {
+          if (screenCaptureStream === stream) closeCamera(true);
+        });
+      }
+      if (cfg.autoFlip) startFlipWatch();
+      toast('屏幕捕获已开启');
+      announce('屏幕捕获已开启。翻到下一题，画面停稳后会自动拍照并显示答案。');
+    } catch (e) {
+      closeCamera(true);
+      toast('已取消屏幕捕获，可改用摄像头对准题目');
+      announce('已取消屏幕捕获。可改用摄像头对准另一台手机的屏幕。');
+    }
   }
 
   function stopFlipWatch(silent) {
@@ -869,7 +1047,7 @@
     flip.state = 'warmup';
     flip.warmupUntil = flipNow() + 900;
     flip.lastCaptureAt = 0;
-    var interval = (FLIP_SENS[cfg.flipSens] || FLIP_SENS.medium).interval;
+    var interval = flipTuning().interval;
     flip.timer = setInterval(flipTick, interval);
     setFlipUI('idle');
   }
@@ -880,7 +1058,7 @@
     if (document.body.classList.contains('locked')) return;   // 设置面板打开时不检测
 
     var now = flipNow();
-    var S = FLIP_SENS[cfg.flipSens] || FLIP_SENS.medium;
+    var S = flipTuning();
     var sample = flipSample();
     if (!sample) return;
     var diff = flip.prev ? flipDiff(sample, flip.prev) : 0;
@@ -931,7 +1109,7 @@
     flip.state = 'idle';
 
     if (!changed) { setFlipUI('idle'); return; }
-    if (now - flip.lastCaptureAt < 1200) { setFlipUI('idle'); return; }
+    if (now - flip.lastCaptureAt < 500) { setFlipUI('idle'); return; }
     flip.lastCaptureAt = now;
 
     if (running) {
@@ -1542,6 +1720,7 @@
     $('prompt').value = cfg.prompt;
     $('autoSolve').checked = !!cfg.autoSolve;
     $('autoFlip').checked = !!cfg.autoFlip;
+    $('shotMode').value = cfg.shotMode;
     $('flipSens').value = cfg.flipSens;
     $('autoSpeak').checked = !!cfg.autoSpeak;
     $('speakEngine').value = cfg.speakEngine;
@@ -1590,6 +1769,7 @@
     cfg.prompt = $('prompt').value.trim() || DEFAULT_PROMPT;
     cfg.autoSolve = $('autoSolve').checked;
     cfg.autoFlip = $('autoFlip').checked;
+    cfg.shotMode = $('shotMode').value === 'paper' ? 'paper' : 'screen';
     cfg.flipSens = FLIP_SENS[$('flipSens').value] ? $('flipSens').value : 'medium';
     cfg.autoSpeak = $('autoSpeak').checked;
     cfg.speakEngine = $('speakEngine').value === 'tts' ? 'tts' : 'voiceover';
@@ -1598,6 +1778,7 @@
     saveCfg();
     renderCfgHint();
     renderModeBar();
+    renderShotModeHint();
     if (camStream) {
       if (cfg.autoFlip) startFlipWatch(); else stopFlipWatch();
     } else {
@@ -1662,7 +1843,11 @@
   renderCfgHint();
   renderModeBar();
   renderHistory();
+  renderShotModeHint();
   setFlipUI('off');
+  if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
+    $('screenCapRow').style.display = 'flex';
+  }
   readLaunchQuery();
 
   $('preset').addEventListener('change', function () {
@@ -1683,6 +1868,7 @@
   $('btnSnapSolve').onclick = function () { captureFromCamera(true); };
   $('btnSnapAdd').onclick = function () { captureFromCamera(false); };
   $('btnFlipAuto').onclick = flipToggle;
+  $('btnScreenCap').onclick = openScreenCapture;
 
   // 点取景器里的答案浮层：在「结论」与「全文」之间切换
   $('camAnswer').onclick = function () {
