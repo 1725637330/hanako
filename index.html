@@ -1,0 +1,939 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Hanako">
+<meta name="theme-color" content="#0b0d10">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<title>Hanako · iPhone 搜题</title>
+<style>
+  :root{
+    --bg:#0b0d10; --card:#15181d; --card2:#1c2027; --line:#262b34;
+    --fg:#e8eaef; --dim:#9aa3b2; --accent:#f472b6; --ok:#4ade80; --warn:#fbbf24; --err:#f87171;
+    --r:16px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--fg)}
+  body{
+    font:16px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
+    padding:calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 20px);
+    overscroll-behavior-y:contain;
+  }
+  .wrap{max-width:560px;margin:0 auto}
+  header{display:flex;align-items:center;gap:8px;padding:6px 4px 14px}
+  header h1{font-size:20px;margin:0;letter-spacing:.3px}
+  header .tag{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:1px 8px}
+  header .spacer{flex:1}
+  button{font:inherit;color:inherit;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px 16px;cursor:pointer;transition:transform .08s ease,background .15s}
+  button:active{transform:scale(.98)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .icon-btn{padding:8px 12px;border-radius:10px;font-size:18px;line-height:1}
+  .primary{background:var(--accent);border-color:transparent;color:#1a0b12;font-weight:650}
+  .big{width:100%;padding:16px;font-size:17px;font-weight:650;border-radius:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px;margin-bottom:12px}
+  .row{display:flex;gap:10px}
+  .row > *{flex:1}
+  .field-head{display:flex;align-items:center;gap:10px;margin:2px 0 8px}
+  .field-head .inline-label{font-size:13px;color:var(--dim);margin:0;flex:1}
+  button.mini{padding:6px 14px;font-size:13px;border-radius:10px}
+  label.check{display:flex;align-items:center;gap:9px;margin:16px 0 4px;font-size:14px;color:var(--fg)}
+  label.check input{width:20px;height:20px;accent-color:var(--accent);margin:0;flex:0 0 auto}
+  .hist-item[role="button"]{cursor:pointer}
+  .hist-item[role="button"]:active{background:var(--card2)}
+  .hint{font-size:12.5px;color:var(--dim);margin-top:8px}
+  .warn{font-size:12.5px;color:var(--warn)}
+  .thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  .thumb{position:relative;width:72px;height:72px;border-radius:10px;overflow:hidden;border:1px solid var(--line);background:#000}
+  .thumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .thumb button{position:absolute;top:2px;right:2px;width:20px;height:20px;padding:0;border-radius:50%;background:rgba(0,0,0,.65);border:none;font-size:12px;line-height:20px;text-align:center}
+  .empty{color:var(--dim);font-size:13.5px;text-align:center;padding:18px 6px;border:1px dashed var(--line);border-radius:12px}
+  textarea,input{width:100%;font:inherit;color:var(--fg);background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:11px 12px;font-size:16px;resize:vertical}
+  textarea:focus,input:focus{outline:none;border-color:var(--accent)}
+  label{display:block;font-size:13px;color:var(--dim);margin:10px 0 5px}
+  .answer{white-space:pre-wrap;word-break:break-word;margin:0;font:inherit;max-height:48vh;overflow:auto;-webkit-overflow-scrolling:touch}
+  .think{font-size:13px;color:var(--dim);border-left:2px solid var(--line);padding-left:10px;margin:0 0 10px;white-space:pre-wrap;max-height:26vh;overflow:auto}
+  details summary{cursor:pointer;color:var(--dim);font-size:13px;margin-bottom:8px;list-style:none}
+  details summary::-webkit-details-marker{display:none}
+  .status{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim);margin-bottom:10px}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);animation:pulse 1.1s infinite}
+  .dot.ok{background:var(--ok);animation:none}
+  .dot.err{background:var(--err);animation:none}
+  @keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+  .hist-item{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+  .hist-item:first-child{border-top:none}
+  .hist-item .meta{font-size:11.5px;color:var(--dim)}
+  .hist-item .txt{font-size:13.5px;color:var(--fg);opacity:.9;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .hist-item button{padding:6px 10px;font-size:12.5px;border-radius:9px;flex:0 0 auto}
+  /* 设置抽屉 */
+  .sheet-mask{position:fixed;inset:0;background:rgba(0,0,0,.55);opacity:0;pointer-events:none;transition:opacity .2s;z-index:20}
+  .sheet-mask.on{opacity:1;pointer-events:auto}
+  .sheet{position:fixed;left:0;right:0;bottom:0;z-index:21;background:var(--bg);border-top:1px solid var(--line);
+    border-radius:20px 20px 0 0;display:flex;flex-direction:column;max-height:90vh;
+    transform:translateY(102%);transition:transform .25s cubic-bezier(.22,.9,.3,1)}
+  .sheet.on{transform:translateY(0)}
+  .sheet-head{flex:0 0 auto;padding:16px 14px 10px}
+  .sheet-head h2{font-size:17px;margin:0 0 6px}
+  .sheet-body{flex:1 1 auto;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;padding:0 14px 8px}
+  .sheet.on{transform:translateY(0)}
+  .sheet h2{font-size:17px;margin:0 0 6px}
+  .sheet-foot{flex:0 0 auto;display:flex;gap:10px;
+    padding:10px 14px calc(env(safe-area-inset-bottom) + 14px);
+    background:var(--bg);border-top:1px solid var(--line)}
+  .sheet-foot button{flex:1}
+  body.locked{overflow:hidden}
+  select{width:100%;font:inherit;font-size:16px;color:var(--fg);background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:11px 12px;appearance:none}
+  .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 28px);transform:translate(-50%,20px);
+    background:#242a33;border:1px solid var(--line);color:var(--fg);padding:10px 16px;border-radius:999px;font-size:13.5px;
+    opacity:0;pointer-events:none;transition:.22s;z-index:40;max-width:88vw;text-align:center}
+  .toast.on{opacity:1;transform:translate(-50%,0)}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Hanako</h1><span class="tag">iPhone</span>
+    <span class="spacer"></span>
+    <button class="icon-btn" id="btnSettings" aria-label="设置">⚙︎</button>
+  </header>
+
+  <!-- 图片 -->
+  <section class="card">
+    <div class="thumbs" id="thumbs"></div>
+    <div id="emptyShot" class="empty">还没有题目图片<br>点下面的按钮拍照或从相册选</div>
+    <div class="row" style="margin-top:10px">
+      <button class="big primary" id="btnPick">拍照 / 选图</button>
+    </div>
+    <div class="hint">最多 4 张，会压到长边 1600px 再上传。画面尽量只框住一道题。</div>
+    <input type="file" id="file" accept="image/*" multiple class="sr">
+  </section>
+
+  <!-- 题目文字 / 要求 -->
+  <section class="card">
+    <div class="field-head">
+      <label for="extra" class="inline-label">题目文字 / 补充要求（可选）</label>
+      <button type="button" id="btnPaste" class="mini">粘贴</button>
+    </div>
+    <textarea id="extra" rows="3" placeholder="旁白选中题目 → 拷贝 → 点上面的「粘贴」；也可以只补一句要求"></textarea>
+    <div class="row" style="margin-top:12px">
+      <button class="big primary" id="btnSend">开始解题</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="btnStop" style="display:none">停止</button>
+    </div>
+    <div class="hint" id="cfgHint"></div>
+  </section>
+
+  <!-- 结果 -->
+  <section class="card" id="output" style="display:none">
+    <div class="status"><span class="dot" id="dot"></span><span id="statusText">准备中…</span><span class="spacer" style="flex:1"></span><span id="elapsed"></span></div>
+    <details id="thinkBox" style="display:none">
+      <summary>思考过程</summary>
+      <div class="think" id="think"></div>
+    </details>
+    <pre class="answer" id="answer" tabindex="0"></pre>
+    <div class="row" id="resultActions" style="margin-top:12px">
+      <button id="btnCopy">复制答案</button>
+      <button id="btnSpeak">朗读</button>
+      <button id="btnAgain">再拍一题</button>
+    </div>
+    <div class="row" id="errorActions" style="margin-top:12px;display:none">
+      <button id="btnRetry" class="primary">重试</button>
+      <button id="btnAgain2">再拍一题</button>
+    </div>
+  </section>
+
+  <!-- 历史 -->
+  <section class="card" id="histCard" style="display:none">
+    <div style="display:flex;align-items:center;margin-bottom:4px">
+      <strong style="font-size:14px">最近记录</strong>
+      <span class="hint" style="margin-left:8px">点一条可以重看</span>
+      <span class="spacer" style="flex:1"></span>
+      <button id="btnClearHist" style="padding:4px 10px;font-size:12px;border-radius:8px">清空</button>
+    </div>
+    <div id="histList"></div>
+  </section>
+
+  <div class="hint" style="text-align:center;margin-top:6px">
+    答案由你配置的模型生成，可能有错，别拿它代替自己判断。
+  </div>
+</div>
+
+<!-- 设置 -->
+<div class="sheet-mask" id="mask"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" tabindex="-1">
+  <div class="sheet-head">
+    <h2 id="sheetTitle">设置</h2>
+    <div class="hint">Key 只存在这台手机的浏览器里，不会上传到别处。共用设备请用完清掉。</div>
+  </div>
+  <div class="wrap sheet-body" id="sheetBody">
+    <label for="preset">接口预设</label>
+    <select id="preset"></select>
+
+    <label for="baseUrl">API Base URL</label>
+    <input id="baseUrl" type="url" placeholder="https://api.example.com/v1" autocapitalize="off" autocorrect="off" spellcheck="false">
+
+    <label for="model">模型名</label>
+    <input id="model" type="text" placeholder="模型 ID" autocapitalize="off" autocorrect="off" spellcheck="false">
+
+    <label for="apiKey">API Key</label>
+    <input id="apiKey" type="password" placeholder="sk-..." autocapitalize="off" autocorrect="off" spellcheck="false">
+
+    <label class="check" for="autoSpeak">
+      <input type="checkbox" id="autoSpeak">
+      <span>出结果后自动朗读</span>
+    </label>
+
+    <label for="prompt">助手提示词</label>
+    <textarea id="prompt" rows="4"></textarea>
+
+    <div class="hint" id="sheetHint"></div>
+  </div>
+  <div class="sheet-foot">
+    <button id="btnClose">关闭</button>
+    <button class="primary" id="btnSave">保存</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="sr" id="live" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var CFG_KEY = 'hanako.ios.cfg.v1';
+  var HIST_KEY = 'hanako.ios.hist.v1';
+
+  var PRESETS = {
+    siliconflow: { name: '硅基流动', kind: 'openai', baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-VL-72B-Instruct' },
+    bailian:     { name: '阿里百炼', kind: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-max' },
+    zhipu:       { name: '智谱 GLM', kind: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4v-plus' },
+    openai:      { name: 'OpenAI',   kind: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    gemini:      { name: 'Google Gemini', kind: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash' },
+    custom:      { name: '自定义（OpenAI 兼容）', kind: 'openai', baseUrl: '', model: '' }
+  };
+
+  var DEFAULT_PROMPT = '你是题目解答助手。题目可能以图片或文字给出。请先读懂题目，给出解题思路和关键知识点，最后用一行「答案：」明确写出最终答案。答案要简短，能直接抄。';
+
+  var cfg = loadCfg();
+  var imgs = [];          // [{dataUrl, b64, mime}]
+  var history = loadHist();
+  var running = false;
+  var controller = null;
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* ---------------- 存储 ---------------- */
+
+  function loadCfg() {
+    var base = { preset: 'siliconflow', kind: 'openai', baseUrl: PRESETS.siliconflow.baseUrl,
+                 model: PRESETS.siliconflow.model, apiKey: '', prompt: DEFAULT_PROMPT,
+                 autoSpeak: false };
+    try {
+      var raw = localStorage.getItem(CFG_KEY);
+      if (raw) {
+        var saved = JSON.parse(raw);
+        for (var k in saved) { if (saved[k] != null) base[k] = saved[k]; }
+      }
+    } catch (e) { /* 忽略损坏的数据 */ }
+    return base;
+  }
+
+  function saveCfg() {
+    try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } catch (e) {}
+  }
+
+  function loadHist() {
+    try {
+      var raw = localStorage.getItem(HIST_KEY);
+      var list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
+    } catch (e) { return []; }
+  }
+
+  function saveHist() {
+    try { localStorage.setItem(HIST_KEY, JSON.stringify(history.slice(0, 12))); } catch (e) {}
+  }
+
+  /* ---------------- 小工具 ---------------- */
+
+  var toastTimer = 0;
+  function toast(msg) {
+    var el = $('toast');
+    el.textContent = msg;
+    el.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('on'); }, 2200);
+  }
+
+  function setStatus(text, kind) {
+    $('statusText').textContent = text;
+    var dot = $('dot');
+    dot.className = 'dot' + (kind ? ' ' + kind : '');
+  }
+
+  function bytesToSize(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  /* ---------------- 图片处理 ---------------- */
+
+  var MAX_SIDE = 1600;
+  var QUALITY = 0.85;
+
+  async function decodeImage(file) {
+    if (window.createImageBitmap) {
+      try {
+        return await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch (e) { /* 回退到 <img> */ }
+    }
+    return await new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('图片解码失败')); };
+      img.src = url;
+    });
+  }
+
+  async function compress(file) {
+    var src = await decodeImage(file);
+    var w = src.width, h = src.height;
+    var scale = Math.min(1, MAX_SIDE / Math.max(w, h));
+    var cw = Math.max(1, Math.round(w * scale));
+    var ch = Math.max(1, Math.round(h * scale));
+
+    var canvas = document.createElement('canvas');
+    canvas.width = cw; canvas.height = ch;
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';                 // 透明 PNG 转 JPEG 时避免黑底
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(src, 0, 0, cw, ch);
+    if (src.close) { try { src.close(); } catch (e) {} }
+
+    var dataUrl = canvas.toDataURL('image/jpeg', QUALITY);
+    return {
+      dataUrl: dataUrl,
+      b64: dataUrl.split(',')[1] || '',
+      mime: 'image/jpeg'
+    };
+  }
+
+  async function addFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    var room = 4 - imgs.length;
+    if (room <= 0) { toast('最多 4 张'); return; }
+    for (var i = 0; i < files.length && i < room; i++) {
+      try {
+        imgs.push(await compress(files[i]));
+      } catch (e) {
+        toast('有一张图片读不了：' + (e && e.message ? e.message : e));
+      }
+    }
+    if (files.length > room) toast('只取前 ' + room + ' 张');
+    renderThumbs();
+  }
+
+  function renderThumbs() {
+    var box = $('thumbs');
+    box.innerHTML = '';
+    imgs.forEach(function (im, idx) {
+      var d = document.createElement('div');
+      d.className = 'thumb';
+      var img = document.createElement('img');
+      img.src = im.dataUrl;
+      img.alt = '第 ' + (idx + 1) + ' 张';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = '×';
+      btn.setAttribute('aria-label', '删除第 ' + (idx + 1) + ' 张');
+      btn.onclick = function () { imgs.splice(idx, 1); renderThumbs(); };
+      d.appendChild(img); d.appendChild(btn);
+      box.appendChild(d);
+    });
+    $('emptyShot').style.display = imgs.length ? 'none' : 'block';
+  }
+
+  /* ---------------- 请求 ---------------- */
+
+  function endpoint(path) {
+    return cfg.baseUrl.replace(/\/+$/, '') + path;
+  }
+
+  function buildOpenAiBody(text) {
+    var content;
+    if (imgs.length) {
+      content = [{ type: 'text', text: text }];
+      imgs.forEach(function (im) {
+        content.push({ type: 'image_url', image_url: { url: im.dataUrl } });
+      });
+    } else {
+      content = text;
+    }
+    return {
+      model: cfg.model,
+      stream: true,
+      messages: [
+        { role: 'system', content: cfg.prompt },
+        { role: 'user', content: content }
+      ]
+    };
+  }
+
+  function buildGeminiBody(text) {
+    var parts = imgs.map(function (im) {
+      return { inline_data: { mime_type: im.mime, data: im.b64 } };
+    });
+    parts.push({ text: text });
+    return {
+      systemInstruction: { parts: [{ text: cfg.prompt }] },
+      contents: [{ role: 'user', parts: parts }],
+      generationConfig: { temperature: 0.4 }
+    };
+  }
+
+  async function readSse(res, onData) {
+    // onData 返回 false 表示主动结束（比如收到 [DONE]），不必等连接关闭
+    function dispatch(line) {
+      line = line.replace(/\r$/, '').trim();
+      if (line.indexOf('data:') !== 0) return true;
+      return onData(line.slice(5).trim()) !== false;
+    }
+
+    if (!res.body || !res.body.getReader) {           // 老浏览器兜底
+      var whole = await res.text();
+      var lines = whole.split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        if (!dispatch(lines[i])) break;
+      }
+      return;
+    }
+
+    var reader = res.body.getReader();
+    var decoder = new TextDecoder('utf-8');
+    var buffer = '';
+    try {
+      while (true) {
+        var step = await reader.read();
+        if (step.done) break;
+        buffer += decoder.decode(step.value, { stream: true });
+        var cut;
+        while ((cut = buffer.indexOf('\n')) >= 0) {
+          var line = buffer.slice(0, cut);
+          buffer = buffer.slice(cut + 1);
+          if (!dispatch(line)) { try { reader.cancel(); } catch (e) {} return; }
+        }
+      }
+    } finally {
+      if (buffer.trim()) dispatch(buffer);
+    }
+  }
+
+  function errorDetail(body) {
+    var text = (body || '').trim();
+    if (!text) return '';
+    if (/^\s*</.test(text) || /<html|<!doctype/i.test(text)) return '';  // 别把整页 HTML 糊到用户脸上
+    try {
+      var j = JSON.parse(text);
+      var msg = (j.error && (j.error.message || j.error.code)) || j.message || j.detail || '';
+      if (typeof msg === 'string' && msg) return msg.slice(0, 120);
+    } catch (e) { /* 不是 JSON，按纯文本处理 */ }
+    return text.replace(/\s+/g, ' ').slice(0, 120);
+  }
+
+  function friendlyError(status, body) {
+    var detail = errorDetail(body);
+    var tail = detail ? ' ' + detail : '';
+    if (status === 401 || status === 403) return 'Key 不对或没有权限（' + status + '）。' + tail;
+    if (status === 429) return '被限流了（429），等一会儿再试。' + tail;
+    if (status === 404) return '接口或模型名不对（404）。检查 Base URL 和模型名。';
+    if (status >= 500) return '服务端出错了（' + status + '）。' + tail;
+    return '请求失败（' + status + '）。' + tail;
+  }
+
+  async function solve() {
+    var extra = $('extra').value.trim();
+    var withImages = imgs.length > 0;
+    // 有图：让模型看图；没图：这段文字本身就是题目
+    var text = withImages
+      ? (extra ? '请解答图片中的题目。' + extra : '请解答图片中的题目。')
+      : '请解答下面这道题，给出解题思路，最后用一行「答案：」写出结论。\n\n' + extra;
+
+    if (!cfg.apiKey) { openSheet(); toast('先填 API Key'); return; }
+    if (!cfg.model) { openSheet(); toast('先填模型名'); return; }
+    if (!withImages && !extra) { toast('先拍一张题目，或粘贴题目文字'); $('extra').focus(); return; }
+
+    stopSpeaking();
+    running = true;
+    controller = new AbortController();
+    var startedAt = Date.now();
+    $('output').style.display = 'block';
+    $('output').setAttribute('aria-busy', 'true');
+    $('resultActions').style.display = 'flex';
+    $('errorActions').style.display = 'none';
+    $('btnSend').disabled = true;
+    $('btnStop').style.display = 'block';
+    $('thinkBox').style.display = 'none';
+    $('think').textContent = '';
+    $('answer').textContent = '';
+    $('elapsed').textContent = '';
+    setStatus('正在生成…');
+    // 手机上视野窄，直接把人带到结果区
+    try { $('output').scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+
+    var timer = setInterval(function () {
+      $('elapsed').textContent = ((Date.now() - startedAt) / 1000).toFixed(1) + 's';
+    }, 200);
+
+    var answer = '';
+    var think = '';
+    var kind = (PRESETS[cfg.preset] && PRESETS[cfg.preset].kind) || 'openai';
+
+    function appendAnswer(t) {
+      answer += t;
+      $('answer').textContent = answer;
+    }
+    function appendThink(t) {
+      think += t;
+      $('thinkBox').style.display = 'block';
+      $('think').textContent = think;
+    }
+
+    try {
+      var url, headers, body;
+      if (kind === 'gemini') {
+        url = endpoint('/v1beta/models/' + encodeURIComponent(cfg.model) +
+              ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(cfg.apiKey));
+        headers = { 'Content-Type': 'application/json' };
+        body = buildGeminiBody(text);
+      } else {
+        url = endpoint('/chat/completions');
+        headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.apiKey };
+        body = buildOpenAiBody(text);
+      }
+
+      var res = await fetch(url, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+
+      if (!res.ok) {
+        var errText = await res.text();
+        throw new Error(friendlyError(res.status, errText));
+      }
+
+      await readSse(res, function (payload) {
+        if (!payload) return true;
+        if (payload === '[DONE]') return false;          // 收到结束标记就停，不依赖服务端关连接
+        var j;
+        try { j = JSON.parse(payload); } catch (e) { return true; }
+
+        if (kind === 'gemini') {
+          var cand = j.candidates && j.candidates[0];
+          var parts = cand && cand.content && cand.content.parts;
+          if (!parts) return true;
+          parts.forEach(function (p) {
+            if (!p.text) return;
+            if (p.thought) appendThink(p.text); else appendAnswer(p.text);
+          });
+        } else {
+          var delta = j.choices && j.choices[0] && j.choices[0].delta;
+          if (!delta) return true;
+          if (delta.reasoning_content) appendThink(delta.reasoning_content);
+          if (delta.content) appendAnswer(delta.content);
+        }
+        return true;
+      });
+
+      if (!answer.trim()) {
+        throw new Error('模型没有返回内容，可能模型名不支持图片，换个模型试试。');
+      }
+      setStatus('完成', 'ok');
+      pushHistory(answer, imgs.length);
+      $('elapsed').textContent = ((Date.now() - startedAt) / 1000).toFixed(1) + 's';
+      announce('解析完成，共 ' + answer.length + ' 字。可以下划读答案，或点「朗读」。');
+      if (autoSpeakOnce || cfg.autoSpeak) {
+        autoSpeakOnce = false;
+        setTimeout(toggleSpeak, 300);
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') {
+        setStatus('已停止', 'err');
+        announce('已停止');
+      } else {
+        var msg = (e && e.message) ? e.message : String(e);
+        if (/Failed to fetch|Load failed|NetworkError/i.test(msg)) {
+          msg = '连不上接口。可能是：网络问题、Base URL 写错、或该接口不允许浏览器直连（CORS）。';
+        }
+        setStatus('出错了', 'err');
+        $('answer').textContent = msg;
+        $('resultActions').style.display = 'none';
+        $('errorActions').style.display = 'flex';
+        announce('出错了：' + msg);
+      }
+    } finally {
+      clearInterval(timer);
+      running = false;
+      controller = null;
+      $('btnSend').disabled = false;
+      $('btnStop').style.display = 'none';
+      $('output').setAttribute('aria-busy', 'false');
+    }
+  }
+
+  /* ---------------- 朗读 / 播报 ---------------- */
+
+  var speaking = false;
+  var autoSpeakOnce = false;
+
+  function stopSpeaking() {
+    if (!speaking) return;
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+    speaking = false;
+    $('btnSpeak').textContent = '朗读';
+  }
+
+  function toggleSpeak() {
+    var text = $('answer').textContent || '';
+    if (!text.trim()) { toast('还没有内容'); return; }
+    if (speaking) { stopSpeaking(); return; }
+    if (!('speechSynthesis' in window)) { toast('这个浏览器不支持朗读'); return; }
+
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = 'zh-CN';
+    u.rate = 1;
+    var done = false;
+    var finish = function () {
+      if (done) return;
+      done = true;
+      speaking = false;
+      $('btnSpeak').textContent = '朗读';
+    };
+    u.onend = finish;
+    u.onerror = finish;
+    speaking = true;
+    $('btnSpeak').textContent = '停止';
+    try { window.speechSynthesis.speak(u); } catch (e) { finish(); }
+
+    // iOS 不允许没有用户手势的自动播放，这里兜一个可操作提示
+    setTimeout(function () {
+      if (!done && !window.speechSynthesis.speaking) {
+        finish();
+        toast('先点一下「朗读」，iOS 才允许自动播报');
+      }
+    }, 1200);
+  }
+
+  // 只播报关键节点，避免流式输出时跟着每个字念
+  function announce(message) {
+    var el = $('live');
+    if (!el) return;
+    el.textContent = '';
+    setTimeout(function () { el.textContent = message; }, 40);
+  }
+
+  /* ---------------- 复制 ---------------- */
+
+  async function copyText(t) {
+    if (!t) return false;
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(t); return true; } catch (e) {}
+    }
+    // http 局域网访问时没有 clipboard API，走老办法
+    var ta = document.createElement('textarea');
+    ta.value = t;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, t.length);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  /* ---------------- 历史 ---------------- */
+
+  function pushHistory(answer, imageCount) {
+    history.unshift({
+      ts: Date.now(),
+      model: cfg.model,
+      images: imageCount,
+      answer: answer.slice(0, 4000)
+    });
+    history = history.slice(0, 12);
+    saveHist();
+    renderHistory();
+  }
+
+  function timeLabel(ts) {
+    var d = new Date(ts);
+    var now = new Date();
+    var sameDay = d.toDateString() === now.toDateString();
+    var hm = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    return sameDay ? hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+  }
+
+  function renderHistory() {
+    var card = $('histCard');
+    var list = $('histList');
+    if (!history.length) { card.style.display = 'none'; return; }
+    card.style.display = 'block';
+    list.innerHTML = '';
+    history.slice(0, 6).forEach(function (item) {
+      var wrap = document.createElement('div');
+      wrap.className = 'hist-item';
+      wrap.setAttribute('role', 'button');
+      wrap.setAttribute('tabindex', '0');
+      wrap.setAttribute('aria-label', '重看 ' + timeLabel(item.ts) + ' 的解析');
+
+      var left = document.createElement('div');
+      left.style.flex = '1';
+      left.style.minWidth = '0';
+      var meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = timeLabel(item.ts) + ' · ' + (item.images || 0) + ' 图 · ' + (item.model || '');
+      var txt = document.createElement('div');
+      txt.className = 'txt';
+      txt.textContent = item.answer || '';
+      left.appendChild(meta); left.appendChild(txt);
+
+      wrap.onclick = function () { showFromHistory(item); };
+      wrap.onkeydown = function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showFromHistory(item); }
+      };
+
+      var btn = document.createElement('button');
+      btn.textContent = '复制';
+      btn.setAttribute('aria-label', '复制这条答案');
+      btn.onclick = async function (e) {
+        e.stopPropagation();
+        var ok = await copyText(item.answer || '');
+        toast(ok ? '已复制' : '复制失败，长按文字手动选');
+      };
+
+      wrap.appendChild(left); wrap.appendChild(btn);
+      list.appendChild(wrap);
+    });
+  }
+
+  // 点历史条目：把旧答案放回结果区，可以朗读 / 复制
+  function showFromHistory(item) {
+    stopSpeaking();
+    $('answer').textContent = item.answer || '';
+    $('think').textContent = '';
+    $('thinkBox').style.display = 'none';
+    $('output').style.display = 'block';
+    $('output').setAttribute('aria-busy', 'false');
+    $('resultActions').style.display = 'flex';
+    $('errorActions').style.display = 'none';
+    $('btnSend').disabled = false;
+    $('btnStop').style.display = 'none';
+    setStatus('历史记录', 'ok');
+    $('elapsed').textContent = timeLabel(item.ts);
+    try { $('output').scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+    announce('已打开 ' + timeLabel(item.ts) + ' 的解析，可以点朗读');
+  }
+
+  /* ---------------- 设置面板 ---------------- */
+
+  function fillSheet() {
+    $('preset').value = cfg.preset;
+    $('baseUrl').value = cfg.baseUrl;
+    $('model').value = cfg.model;
+    $('apiKey').value = cfg.apiKey;
+    $('prompt').value = cfg.prompt;
+    $('autoSpeak').checked = !!cfg.autoSpeak;
+    $('sheetHint').textContent = location.protocol === 'https:'
+      ? '当前是 HTTPS，可以直接调剪贴板。'
+      : '当前是 HTTP 局域网访问，复制会走兼容方式；想更稳可以挂到 HTTPS 上。';
+  }
+
+  var lastFocused = null;
+
+  function openSheet() {
+    lastFocused = document.activeElement;
+    fillSheet();
+    $('mask').classList.add('on');
+    $('sheet').classList.add('on');
+    $('sheet').scrollTop = 0;
+    $('sheetBody').scrollTop = 0;
+    document.body.classList.add('locked');
+    // 让旁白/键盘焦点进入对话框，而不是留在遮罩后面
+    setTimeout(function () { $('sheet').focus(); }, 60);
+  }
+
+  function closeSheet() {
+    $('mask').classList.remove('on');
+    $('sheet').classList.remove('on');
+    document.body.classList.remove('locked');
+    if (lastFocused && lastFocused.focus) { try { lastFocused.focus(); } catch (e) {} }
+    lastFocused = null;
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeSheet();
+  });
+
+  function saveSheet() {
+    cfg.preset = $('preset').value;
+    cfg.baseUrl = $('baseUrl').value.trim();
+    cfg.model = $('model').value.trim();
+    cfg.apiKey = $('apiKey').value.trim();
+    cfg.prompt = $('prompt').value.trim() || DEFAULT_PROMPT;
+    cfg.autoSpeak = $('autoSpeak').checked;
+    cfg.kind = (PRESETS[cfg.preset] && PRESETS[cfg.preset].kind) || 'openai';
+    saveCfg();
+    renderCfgHint();
+    closeSheet();
+    toast('已保存');
+  }
+
+  function renderCfgHint() {
+    var el = $('cfgHint');
+    if (!cfg.apiKey) {
+      el.className = 'warn';
+      el.textContent = '还没配置 API Key，点右上角 ⚙︎ 填一个。';
+    } else {
+      var host = cfg.baseUrl;
+      try { host = new URL(cfg.baseUrl).host || cfg.baseUrl; } catch (e) { /* 用原文 */ }
+      el.className = 'hint';
+      el.textContent = '当前：' + host + ' · ' + cfg.model;
+    }
+  }
+
+  function buildPresetOptions() {
+    var sel = $('preset');
+    Object.keys(PRESETS).forEach(function (key) {
+      var opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = PRESETS[key].name;
+      sel.appendChild(opt);
+    });
+  }
+
+  /* ---------------- 从 URL 接题目（给快捷指令用） ---------------- */
+
+  // /?q=<题目>&run=1&speak=1
+  //   q      要解答的题目（文字），会自动填进输入框
+  //   run=1  打开就自动开始
+  //   speak=1 出结果后自动朗读
+  function readLaunchQuery() {
+    var params;
+    try { params = new URLSearchParams(location.search); } catch (e) { return; }
+    var q = params.get('q');
+    if (!q) return;
+
+    q = q.trim().slice(0, 4000);
+    if (!q) return;
+
+    $('extra').value = q;
+    autoSpeakOnce = params.get('speak') === '1';
+    var autoRun = params.get('run') === '1';
+
+    // 题目不该留在地址栏和 Safari 历史里
+    try { window.history.replaceState(null, '', location.pathname); } catch (e) {}
+
+    announce('已收到题目，共 ' + q.length + ' 字');
+    if (autoRun) {
+      setTimeout(function () { if (!running) solve(); }, 300);
+    } else {
+      toast('已收到题目');
+    }
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+
+  buildPresetOptions();
+  renderCfgHint();
+  renderHistory();
+  readLaunchQuery();
+
+  $('preset').addEventListener('change', function () {
+    var p = PRESETS[this.value];
+    if (!p) return;
+    if (p.baseUrl) $('baseUrl').value = p.baseUrl;
+    if (p.model) $('model').value = p.model;
+  });
+
+  $('btnSettings').onclick = openSheet;
+  $('btnClose').onclick = closeSheet;
+  $('mask').onclick = closeSheet;
+  $('btnSave').onclick = saveSheet;
+
+  $('btnPick').onclick = function () { $('file').click(); };
+  $('file').onchange = function (e) {
+    addFiles(e.target.files).then(function () { e.target.value = ''; });
+  };
+
+  $('btnSend').onclick = function () { if (!running) solve(); };
+  $('btnStop').onclick = function () { if (controller) { try { controller.abort(); } catch (e) {} } };
+  $('btnCopy').onclick = async function () {
+    var t = $('answer').textContent || '';
+    if (!t) { toast('还没有内容'); return; }
+    var ok = await copyText(t);
+    toast(ok ? '已复制' : '复制失败，长按文字手动选');
+  };
+  $('btnAgain').onclick = resetForNext;
+  $('btnAgain2').onclick = resetForNext;
+  $('btnRetry').onclick = function () { if (!running) solve(); };
+  $('btnSpeak').onclick = toggleSpeak;
+  $('btnPaste').onclick = async function () {
+    // 旁白选中 → 拷贝 → 点这里。iOS 会弹一次「允许粘贴」，这是系统要求。
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('unsupported');
+      var t = await navigator.clipboard.readText();
+      if (!t || !t.trim()) { toast('剪贴板是空的'); return; }
+      $('extra').value = t.trim();
+      toast('已粘贴 ' + $('extra').value.length + ' 字');
+      announce('已粘贴 ' + $('extra').value.length + ' 字');
+    } catch (e) {
+      toast('读不了剪贴板，长按输入框选「粘贴」');
+      $('extra').focus();
+    }
+  };
+  $('btnClearHist').onclick = function () {
+    history = [];
+    saveHist();
+    renderHistory();
+    toast('已清空');
+  };
+
+  function resetForNext() {
+    stopSpeaking();
+    imgs = [];
+    renderThumbs();
+    $('extra').value = '';
+    $('output').style.display = 'none';
+    $('answer').textContent = '';
+    $('think').textContent = '';
+    $('resultActions').style.display = 'flex';
+    $('errorActions').style.display = 'none';
+    announce('已清空，可以拍下一题');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  // 桌面端直接拖图 / 粘图
+  document.addEventListener('paste', function (e) {
+    var items = (e.clipboardData && e.clipboardData.files) || [];
+    if (items.length) { addFiles(items); }
+  });
+})();
+</script>
+</body>
+</html>
