@@ -153,7 +153,7 @@
   </div>
 
   <div style="margin:10px 0 0">
-    <button type="button" class="big" id="btnSwitchApp">切到 iTEST 考试 App</button>
+    <button type="button" class="big" id="btnSwitchApp">切到 iTEST</button>
   </div>
 
   <!-- 图片与网页内直拍 -->
@@ -282,9 +282,9 @@
     </div>
     <div class="hint" id="apiDiag">用当前表单里的 Base URL、模型名、Key 发一条最小请求，直接看返回码。</div>
 
-    <label for="appScheme">考试 App 的 URL Scheme（切回 iTEST 用）</label>
-    <input id="appScheme" type="text" placeholder="itest://" autocapitalize="off" autocorrect="off" spellcheck="false">
-    <div class="hint">通过自定义 URL Scheme 唤起考试 App；引导式访问锁定当前 App 时，iOS 会拦截这次切换。</div>
+    <label for="appScheme">考试 App 入口（URL Scheme 或网页地址）</label>
+    <input id="appScheme" type="text" placeholder="itest:// 或 https://itest.unipus.cn" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="hint">手机填 URL Scheme（如 itest://）唤起 App；电脑填网页地址（如 https://itest.unipus.cn），点按钮会在新标签打开。引导式访问锁定当前 App 时会拦截 scheme 切换。</div>
 
     <label class="check" for="autoSwitchApp">
       <input type="checkbox" id="autoSwitchApp">
@@ -1074,7 +1074,8 @@
 
   function flipTick() {
     if (!flip.timer || !camStream) return;
-    if (document.visibilityState !== 'visible') return;
+    // 屏幕捕获（getDisplayMedia）模式下切到考试窗口/标签后本页会隐藏，仍继续检测
+    if (document.visibilityState !== 'visible' && !screenCaptureStream) return;
     if (document.body.classList.contains('locked')) return;   // 设置面板打开时不检测
 
     var now = flipNow();
@@ -1963,10 +1964,17 @@
   /* ---------------- 切回考试 App ---------------- */
 
   function switchToExamApp() {
-    var scheme = String(cfg.appScheme || '').trim();
-    if (!scheme) { toast('先在设置里填考试 App 的 URL Scheme'); announce('未配置考试 App 的 URL Scheme'); return; }
-    var url = /:\/\//.test(scheme) ? scheme : scheme + '://';
+    var target = String(cfg.appScheme || '').trim();
+    if (!target) { toast('先在设置里填考试 App 入口'); announce('未配置考试 App 入口'); return; }
     announce('正在切换到考试 App');
+    // 网页入口（桌面 iTEST）：新标签打开，本页继续留在后台检测屏幕
+    if (/^https?:\/\//i.test(target)) {
+      try { window.open(target, '_blank', 'noopener'); } catch (e) {}
+      toast('已在新标签打开考试网页');
+      return;
+    }
+    // 手机 App：通过自定义 URL Scheme 唤起
+    var url = /:\/\//.test(target) ? target : target + '://';
     try {
       var f = document.createElement('iframe');
       f.style.display = 'none';
