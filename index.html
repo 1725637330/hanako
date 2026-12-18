@@ -152,6 +152,10 @@
     <span id="modeSub">选图/拍照后自动解题</span>
   </div>
 
+  <div style="margin:10px 0 0">
+    <button type="button" class="big" id="btnSwitchApp">切到 iTEST 考试 App</button>
+  </div>
+
   <!-- 图片与网页内直拍 -->
   <section class="card" aria-labelledby="camHeading">
     <h2 id="camHeading" class="sr">拍照与选图</h2>
@@ -272,7 +276,20 @@
     <input id="model" type="text" placeholder="模型 ID" autocapitalize="off" autocorrect="off" spellcheck="false">
 
     <label for="apiKey">API Key</label>
-    <input id="apiKey" type="password" placeholder="sk-..." autocapitalize="off" autocorrect="off" spellcheck="false">
+    <input id="apiKey" type="password" placeholder="sk-..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="row" style="margin-top:8px">
+      <button type="button" id="btnTestApi">测试连接</button>
+    </div>
+    <div class="hint" id="apiDiag">用当前表单里的 Base URL、模型名、Key 发一条最小请求，直接看返回码。</div>
+
+    <label for="appScheme">考试 App 的 URL Scheme（切回 iTEST 用）</label>
+    <input id="appScheme" type="text" placeholder="itest://" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="hint">通过自定义 URL Scheme 唤起考试 App；引导式访问锁定当前 App 时，iOS 会拦截这次切换。</div>
+
+    <label class="check" for="autoSwitchApp">
+      <input type="checkbox" id="autoSwitchApp">
+      <span>出答案后自动切回考试 App（引导式访问）</span>
+    </label>
 
     <label class="check" for="autoSolve">
       <input type="checkbox" id="autoSolve">
@@ -337,10 +354,11 @@
 
   var PRESETS = {
     siliconflow: { name: '硅基流动', kind: 'openai', baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-VL-72B-Instruct' },
-    bailian:     { name: '阿里百炼', kind: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-max' },
+    bailian:     { name: '阿里百炼', kind: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-max-latest' },
     zhipu:       { name: '智谱 GLM', kind: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4v-plus' },
     openai:      { name: 'OpenAI',   kind: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
     gemini:      { name: 'Google Gemini', kind: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash' },
+    deepseek:    { name: 'DeepSeek（纯文字题目）', kind: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
     custom:      { name: '自定义（OpenAI 兼容）', kind: 'openai', baseUrl: '', model: '' }
   };
 
@@ -414,7 +432,9 @@
       autoSolve: true,
       autoFlip: true,
       shotMode: 'screen',
-      flipSens: 'medium'
+      flipSens: 'medium',
+      appScheme: 'itest://',
+      autoSwitchApp: false
     };
     try {
       var raw = localStorage.getItem(CFG_KEY);
@@ -1271,7 +1291,12 @@
   function friendlyError(status, body) {
     var detail = errorDetail(body);
     var tail = detail ? ' ' + detail : '';
-    if (status === 401 || status === 403) return 'Key 不对或没有权限（' + status + '）。' + tail;
+    if (status === 401 || status === 403) {
+      var host = cfg.baseUrl || '';
+      try { host = new URL(cfg.baseUrl).host || cfg.baseUrl; } catch (e) {}
+      return 'Key 不对或没有权限（' + status + '）。' + tail +
+        ' 当前接口：' + host + '。检查：Key 是否复制完整、是否和当前平台对应、是否已失效；可在设置里点「测试连接」看详情。';
+    }
     if (status === 429) return '被限流了（429），等一会儿再试。' + tail;
     if (status === 404) return '接口或模型名不对（404）。检查 Base URL 和模型名。';
     if (status >= 500) return '服务端出错了（' + status + '）。' + tail;
@@ -1288,6 +1313,28 @@
     if (!cfg.apiKey) { openSheet(); toast('先填 API Key'); announce('请先在设置中填写 API Key'); return; }
     if (!cfg.model) { openSheet(); toast('先填模型名'); announce('请先在设置中填写模型名'); return; }
     if (!withImages && !extra) { toast('先拍一张题目，或粘贴题目文字'); announce('请先拍照或输入题目文字'); $('extra').focus(); return; }
+
+    // DeepSeek 官方文本接口收不了图片：提前给出可操作的提示，不白白发一次必然失败的请求
+    if (withImages && (cfg.preset === 'deepseek' || /(^|[^a-z0-9.-])api\.deepseek\.com/i.test(cfg.baseUrl))) {
+      var dsMsg = '当前配置的是 DeepSeek 官方文本接口，图片题目请改用带视觉模型的预设（硅基流动 / 阿里百炼 / OpenAI / Gemini），或把题目文字粘贴到输入框再点「开始解题」。';
+      stopSpeaking();
+      $('output').style.display = 'block';
+      $('output').setAttribute('aria-busy', 'false');
+      $('conclusionBox').classList.remove('on');
+      $('conclusionBox').textContent = '';
+      $('thinkBox').style.display = 'none';
+      $('answer').textContent = dsMsg;
+      $('resultActions').style.display = 'flex';
+      $('errorActions').style.display = 'none';
+      $('btnSend').disabled = false;
+      $('btnStop').style.display = 'none';
+      setStatus('需要视觉模型', 'err');
+      if (camStream) renderCamAnswer(dsMsg, '需要视觉模型');
+      toast('图片题请换视觉预设，或粘贴文字');
+      announce(dsMsg);
+      if (flip.timer) setFlipUI('idle');
+      return;
+    }
 
     var mySeq = ++solveSeq;
     stopSpeaking();
@@ -1416,6 +1463,11 @@
         }
       } else {
         announce('解析完成，共 ' + answer.length + ' 字。可以向下浏览答案，或点重播答案。');
+      }
+
+      // 出答案后自动切回考试 App（引导式访问工作流）
+      if (cfg.autoSwitchApp) {
+        setTimeout(function () { if (mySeq === solveSeq) switchToExamApp(); }, 1600);
       }
     } catch (e) {
       if (mySeq !== solveSeq) {
@@ -1712,6 +1764,91 @@
 
   /* ---------------- 设置面板 ---------------- */
 
+  // 清理从平台控制台复制 Key 时常见的多余字符：零宽字符、引号、Bearer 前缀、首尾空白
+  function sanitizeKey(raw) {
+    return String(raw || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim()
+      .replace(/^["'“”]+|["'“”]+$/g, '')
+      .replace(/^Bearer\s+/i, '')
+      .trim();
+  }
+
+  async function testApi() {
+    var baseUrl = $('baseUrl').value.trim().replace(/\/+$/, '');
+    var model = $('model').value.trim();
+    var apiKey = sanitizeKey($('apiKey').value);
+    var preset = $('preset').value;
+    var kind = (PRESETS[preset] && PRESETS[preset].kind) || 'openai';
+    var diag = $('apiDiag');
+    var btn = $('btnTestApi');
+    var keyInfo = apiKey ? ('Key 长度 ' + apiKey.length + '，末尾 ' + apiKey.slice(-4) + '。') : '';
+    function say(text, cls) { diag.className = cls || 'hint'; diag.textContent = text; }
+
+    if (!baseUrl) { say('先填 API Base URL', 'warn'); return; }
+    if (!model) { say('先填模型名', 'warn'); return; }
+    if (!apiKey) { say('先填 API Key', 'warn'); return; }
+
+    say('测试中…', 'hint');
+    btn.disabled = true;
+    try {
+      var url, headers, body;
+      if (kind === 'gemini') {
+        url = baseUrl + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
+        headers = { 'Content-Type': 'application/json' };
+        body = { contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 8 } };
+      } else {
+        url = baseUrl + '/chat/completions';
+        headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey };
+        body = { model: model, stream: false, max_tokens: 8, messages: [{ role: 'user', content: 'ping' }] };
+      }
+      var res = await fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body) });
+      var text = await res.text();
+      if (res.ok) {
+        say('连接成功（200）。' + keyInfo + ' 接口：' + baseUrl + ' · 模型：' + model, 'hint');
+        toast('连接成功');
+        announce('连接成功，接口返回 200');
+      } else {
+        var detail = errorDetail(text);
+        var advice = '';
+        if (res.status === 401 || res.status === 403) {
+          advice = ' 排查：1) Key 是否复制完整（引号、Bearer 前缀、零宽字符保存时会自动清理）；2) Key 是否和当前 Base URL 同一家平台；3) Key 是否在控制台被删除、禁用或余额为 0；4) 这个 Key 是否有该模型的权限。';
+        } else if (res.status === 404) {
+          advice = ' 排查：Base URL 是否应以 /v1 结尾（OpenAI 兼容接口），模型名是否和控制台一致。';
+        } else if (res.status === 400) {
+          advice = ' 排查：模型名是否写错，或该平台没有这个模型。';
+        }
+        say('失败（' + res.status + '）。' + (detail ? detail + '。' : '') + keyInfo + ' 当前 Base URL：' + baseUrl + '。' + advice, 'warn');
+        toast('测试失败：' + res.status);
+        announce('连接测试失败，返回 ' + res.status);
+      }
+    } catch (e) {
+      var msg = (e && e.message) ? e.message : String(e);
+      var tip = /Failed to fetch|Load failed|NetworkError/i.test(msg)
+        ? '请求没有拿到响应：检查手机网络、Base URL 拼写，或该平台是否允许浏览器直连（CORS，预检被拦时页面会提示）。'
+        : msg;
+      say('请求失败：' + tip, 'warn');
+      toast('测试请求失败');
+      announce('连接测试失败，网络错误');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function renderPresetWarn() {
+    var el = $('presetWarn');
+    var v = $('preset').value;
+    if (v === 'zhipu') {
+      el.textContent = '智谱的接口没有 CORS 头，浏览器直连必被拦。要用它得自己加一层反向代理。';
+      el.style.display = 'block';
+    } else if (v === 'deepseek') {
+      el.textContent = 'DeepSeek 官方接口只有文本模型：纯文字题目直接用；拍图 / 拍屏幕的题目请把预设换成有视觉模型的平台（硅基流动 / 阿里百炼 / OpenAI / Gemini），或者把题目文字粘贴到下面输入框。';
+      el.style.display = 'block';
+    } else {
+      el.style.display = 'none';
+    }
+  }
+
   function fillSheet() {
     $('preset').value = cfg.preset;
     $('baseUrl').value = cfg.baseUrl;
@@ -1725,10 +1862,18 @@
     $('autoSpeak').checked = !!cfg.autoSpeak;
     $('speakEngine').value = cfg.speakEngine;
     $('speakScope').value = cfg.speakScope;
+    $('appScheme').value = cfg.appScheme || '';
+    $('autoSwitchApp').checked = !!cfg.autoSwitchApp;
     $('presetWarn').style.display = $('preset').value === 'zhipu' ? 'block' : 'none';
+    renderPresetWarn();
     $('sheetHint').textContent = location.protocol === 'https:'
       ? '当前是 HTTPS，网页连拍相机、剪贴板和旁白播报均可正常使用。'
       : '当前是 HTTP 局域网访问，网页连拍相机和剪贴板受限，建议通过 HTTPS 打开。';
+    var savedKey = sanitizeKey(cfg.apiKey);
+    $('apiDiag').className = 'hint';
+    $('apiDiag').textContent = savedKey
+      ? ('已保存 Key：长度 ' + savedKey.length + '，末尾 ' + savedKey.slice(-4) + '。点「测试连接」用表单里的值发一条最小请求。')
+      : '还没保存 Key。点「测试连接」用表单里的值发一条最小请求。';
   }
 
   var lastFocused = null;
@@ -1765,7 +1910,8 @@
     cfg.preset = $('preset').value;
     cfg.baseUrl = $('baseUrl').value.trim();
     cfg.model = $('model').value.trim();
-    cfg.apiKey = $('apiKey').value.trim();
+    cfg.apiKey = sanitizeKey($('apiKey').value);
+    $('apiKey').value = cfg.apiKey;
     cfg.prompt = $('prompt').value.trim() || DEFAULT_PROMPT;
     cfg.autoSolve = $('autoSolve').checked;
     cfg.autoFlip = $('autoFlip').checked;
@@ -1774,6 +1920,8 @@
     cfg.autoSpeak = $('autoSpeak').checked;
     cfg.speakEngine = $('speakEngine').value === 'tts' ? 'tts' : 'voiceover';
     cfg.speakScope = $('speakScope').value === 'full' ? 'full' : 'conclusion';
+    cfg.appScheme = $('appScheme').value.trim();
+    cfg.autoSwitchApp = $('autoSwitchApp').checked;
     cfg.kind = (PRESETS[cfg.preset] && PRESETS[cfg.preset].kind) || 'openai';
     saveCfg();
     renderCfgHint();
@@ -1812,11 +1960,34 @@
     });
   }
 
+  /* ---------------- 切回考试 App ---------------- */
+
+  function switchToExamApp() {
+    var scheme = String(cfg.appScheme || '').trim();
+    if (!scheme) { toast('先在设置里填考试 App 的 URL Scheme'); announce('未配置考试 App 的 URL Scheme'); return; }
+    var url = /:\/\//.test(scheme) ? scheme : scheme + '://';
+    announce('正在切换到考试 App');
+    try {
+      var f = document.createElement('iframe');
+      f.style.display = 'none';
+      f.setAttribute('aria-hidden', 'true');
+      f.src = url;
+      document.body.appendChild(f);
+      setTimeout(function () { try { f.remove(); } catch (e) {} }, 2000);
+      window.location.href = url;
+    } catch (e) {
+      window.location.href = url;
+    }
+  }
+
   /* ---------------- 从 URL 接题目（给快捷指令用） ---------------- */
 
   function readLaunchQuery() {
     var params;
     try { params = new URLSearchParams(location.search); } catch (e) { return; }
+    if (params.get('switch') === '1') {
+      setTimeout(function () { switchToExamApp(); }, 400);
+    }
     var q = params.get('q');
     if (!q) return;
 
@@ -1855,13 +2026,14 @@
     if (!p) return;
     if (p.baseUrl) $('baseUrl').value = p.baseUrl;
     if (p.model) $('model').value = p.model;
-    $('presetWarn').style.display = this.value === 'zhipu' ? 'block' : 'none';
+    renderPresetWarn();
   });
 
   $('btnSettings').onclick = openSheet;
   $('btnClose').onclick = closeSheet;
   $('mask').onclick = closeSheet;
   $('btnSave').onclick = saveSheet;
+  $('btnTestApi').onclick = testApi;
 
   $('btnCamOpen').onclick = openCamera;
   $('btnCamClose').onclick = function () { closeCamera(false); };
@@ -1869,6 +2041,7 @@
   $('btnSnapAdd').onclick = function () { captureFromCamera(false); };
   $('btnFlipAuto').onclick = flipToggle;
   $('btnScreenCap').onclick = openScreenCapture;
+  $('btnSwitchApp').onclick = switchToExamApp;
 
   // 点取景器里的答案浮层：在「结论」与「全文」之间切换
   $('camAnswer').onclick = function () {
